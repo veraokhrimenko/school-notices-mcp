@@ -27,5 +27,6 @@ export function createService(config: Config): NoticeService {
     notifier,
     store: new StateStore(config.stateFile),
     model: config.claude.model,
+    maxAgeDays: config.notify.maxAgeDays,
   });
 }

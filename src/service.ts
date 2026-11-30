@@ -13,6 +13,11 @@ export interface NoticeServiceDeps {
   model: string;
   /** How long fetched notices are reused, so list + get do not hit the portal twice. */
   cacheTtlMs?: number;
+  /**
+   * check_and_notify only sends notices published at most this many days ago
+   * (0 = today, 1 = today and yesterday). Undefined means no limit.
+   */
+  maxAgeDays?: number;
   now?: () => number;
 }
 
@@ -27,8 +32,10 @@ export interface NoticeListItem {
 
 export interface CheckResult {
   dry_run: boolean;
-  /** New notices found on the portal. */
+  /** Notices not sent yet and recent enough to send. */
   new_count: number;
+  /** Notices not sent yet but older than the max_age_days window; they are never sent. */
+  skipped_old: number;
   /** Ids sent to Telegram in this run (empty on a dry run). */
   sent: string[];
   /** New notices left for the next run because of the `max` limit. */
@@ -42,6 +49,24 @@ export interface CheckResult {
 /** Oldest first, so messages arrive in Telegram in publication order. */
 function byDateAscending(a: Notice, b: Notice): number {
   return a.date.localeCompare(b.date);
+}
+
+/** The local calendar date `daysBack` days before `ms`, as YYYY-MM-DD. */
+export function localDate(ms: number, daysBack = 0): string {
+  const d = new Date(ms);
+  d.setDate(d.getDate() - daysBack);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/**
+ * True when the notice was published on or after `cutoff` (YYYY-MM-DD).
+ * Librus shows dates as YYYY-MM-DD (sometimes followed by a time); a date in any other
+ * format is treated as recent, so a notice is never silently dropped.
+ */
+function isOnOrAfter(notice: Notice, cutoff: string): boolean {
+  const match = /^\d{4}-\d{2}-\d{2}/.exec(notice.date.trim());
+  return match ? match[0] >= cutoff : true;
 }
 
 export class NoticeService {
@@ -106,8 +131,14 @@ export class NoticeService {
    * Finds notices that were not sent yet, translates them and sends them to Telegram,
    * oldest first. Each notice is marked as sent right after its message goes out, so a
    * failure halfway never causes duplicates on the next run.
+   *
+   * Only notices from the last `maxAgeDays` days are sent. With a daily run at 17:00 and
+   * maxAgeDays = 1, that is today's notices plus yesterday's ones published after the
+   * previous run (the earlier ones are already marked as sent).
    */
-  async checkAndNotify(options: { dryRun?: boolean; max?: number } = {}): Promise<CheckResult> {
+  async checkAndNotify(
+    options: { dryRun?: boolean; max?: number; maxAgeDays?: number | null } = {},
+  ): Promise<CheckResult> {
     const notifier = this.deps.notifier;
     const dryRun = options.dryRun ?? false;
     if (!dryRun && !notifier) {
@@ -117,12 +148,17 @@ export class NoticeService {
     }
 
     await this.deps.store.reload();
-    const fresh = (await this.fetchNotices(true)).filter((n) => !this.deps.store.isSent(n.id)).sort(byDateAscending);
+    const unsent = (await this.fetchNotices(true)).filter((n) => !this.deps.store.isSent(n.id));
+    // An explicit null in options means "no limit"; undefined falls back to the configured window.
+    const maxAgeDays = options.maxAgeDays === undefined ? this.deps.maxAgeDays : options.maxAgeDays;
+    const cutoff = maxAgeDays == null ? null : localDate(this.now(), maxAgeDays);
+    const fresh = unsent.filter((n) => cutoff === null || isOnOrAfter(n, cutoff)).sort(byDateAscending);
     const batch = fresh.slice(0, options.max ?? 10);
 
     const result: CheckResult = {
       dry_run: dryRun,
       new_count: fresh.length,
+      skipped_old: unsent.length - fresh.length,
       sent: [],
       remaining: fresh.length - batch.length,
       messages: [],

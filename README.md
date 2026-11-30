@@ -2,7 +2,7 @@
 
 An MCP server for parents whose child attends a Polish school. It reads school announcements ("Ogłoszenia") from the **Librus Synergia** e-register, translates them from Polish into Ukrainian with the **Claude API**, and sends them to **Telegram**. Each announcement comes with a short summary of what the parent needs to do and by when.
 
-Connect it to Claude Desktop, Claude Code or any other MCP client and ask "what's new at school?". The same logic also runs on a schedule (cron), so new announcements arrive in Telegram on their own.
+Connect it to Claude Desktop, Claude Code or any other MCP client and ask "what's new at school?". The same logic also runs on a schedule: every day at 17:00 the day's announcements arrive in Telegram on their own.
 
 ```mermaid
 flowchart LR
@@ -23,7 +23,7 @@ flowchart LR
 |---|---|---|
 | `list_notices` | Latest announcements (titles in Polish), newest first, with `id` and a "new" flag | no |
 | `get_notice` | Full text of one announcement in Polish plus its Ukrainian translation and summary (`translate: false` returns only the original) | translation cache only |
-| `check_and_notify` | Takes the new announcements oldest first, translates them, sends them to Telegram and marks them as sent. With `dry_run: true` it only shows what it would send | yes |
+| `check_and_notify` | Takes the recent announcements not sent yet (by default from today and yesterday, see `max_age_days`), oldest first, translates them, sends them to Telegram and marks them as sent. Older unsent announcements are skipped. With `dry_run: true` it only shows what it would send | yes |
 | `mark_all_as_sent` | Marks everything currently on the portal as sent, so only future announcements are delivered | yes |
 
 Each tool lives in its own file, `src/tools/<tool_name>.ts`. Every tool returns text for the model and `structuredContent` matching an `outputSchema`, and carries annotations (`readOnlyHint` and so on). Failures such as a wrong password, a missing key or a message Telegram rejected come back as `isError` results with an explanation, and the server keeps running.
@@ -81,6 +81,7 @@ Then ask, for example: *"Are there new school announcements? Tell me what matter
 | `CLAUDE_MODEL` | Model used for translation, default `claude-opus-5-5` |
 | `CLAUDE_EFFORT` | `low` … `max`, default `low`: translation needs no deep reasoning |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Where to send messages (set both or neither) |
+| `NOTIFY_MAX_AGE_DAYS` | Send only announcements from the last N days: `0` = today, `1` = today and yesterday (default), `all` = no limit |
 | `STATE_FILE` | State file, default `data/state.json` |
 
 ### Telegram
@@ -89,24 +90,53 @@ Then ask, for example: *"Are there new school announcements? Tell me what matter
 2. Send any message to your new bot.
 3. Open `https://api.telegram.org/bot<TOKEN>/getUpdates`: the number in `"chat":{"id": ...}` is your `TELEGRAM_CHAT_ID`.
 
-## Scheduled delivery
+## Scheduled delivery: every day at 17:00
 
 An MCP server only acts when a client calls one of its tools. For automatic notifications there is a CLI that runs the same logic:
 
 ```bash
-node dist/cli.js init              # once: do not send announcements that already exist
 node dist/cli.js check --dry-run   # preview what would be sent
-node dist/cli.js check             # translate and send new announcements
+node dist/cli.js check             # translate and send today's and yesterday's unsent announcements
+node dist/cli.js check --days 0    # only today's
 node dist/cli.js list --new        # list announcements not sent yet
 ```
 
-Every 30 minutes from 7:00 to 21:00 (`crontab -e`):
+`check` sends only announcements from the last `NOTIFY_MAX_AGE_DAYS` days (default 1: today and yesterday) that were not sent before, so there is no backlog of old announcements. Librus shows only the publication date, not the time. Run daily at 17:00, this means: everything published today, plus yesterday's announcements that appeared after yesterday's run (the earlier ones are already marked as sent).
 
-```cron
-*/30 7-21 * * * cd /absolute/path/to/school-notices-mcp && /Users/<you>/.nvm/versions/node/v24.11.1/bin/node dist/cli.js check >> data/check.log 2>&1
+On macOS, schedule it with launchd, which also runs a missed job when the Mac wakes up. Save this as `~/Library/LaunchAgents/local.school-notices.plist`:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>local.school-notices</string>
+  <key>WorkingDirectory</key><string>/absolute/path/to/school-notices-mcp</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/you/.nvm/versions/node/v24.11.1/bin/node</string>
+    <string>dist/cli.js</string>
+    <string>check</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict><key>Hour</key><integer>17</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StandardOutPath</key><string>/absolute/path/to/school-notices-mcp/data/check.log</string>
+  <key>StandardErrorPath</key><string>/absolute/path/to/school-notices-mcp/data/check.log</string>
+</dict>
+</plist>
 ```
 
-The MCP server and cron share `data/state.json`, so an announcement sent by one is never sent again by the other.
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.school-notices.plist
+```
+
+On Linux, or with cron on macOS (cron skips the run if the machine is asleep at 17:00):
+
+```cron
+0 17 * * * cd /absolute/path/to/school-notices-mcp && /path/to/node dist/cli.js check >> data/check.log 2>&1
+```
+
+The MCP server and the scheduled run share `data/state.json`, so an announcement sent by one is never sent again by the other. `node dist/cli.js init` marks everything currently published as sent, if you ever want to start from a clean slate.
 
 ## How Librus access works
 
@@ -138,11 +168,12 @@ npm test          # vitest
 npm run typecheck
 ```
 
-38 tests, none of which touch the network:
+43 tests, none of which touch the network:
 
 - **Librus parser:** an HTML fixture with `<br>` and `<p>`, HTML entities, the positional fallback and an empty page.
 - **Librus login:** a fake Librus that follows the whole OAuth redirect chain and checks cookies at every step; also session reuse, logging in again after the session expires, and a wrong password.
 - **`NoticeService`:** sending order, no duplicates, dry run, translation cache, the `max` limit, partial failures, `mark_all_as_sent`.
+- **Date window:** only today's and yesterday's announcements by default, per-run overrides, the daily 17:00 scenario across two days, dates with a time and dates in an unknown format.
 - **Telegram:** formatting and escaping, splitting long messages, errors that never leak the token.
 - **Translator:** the request sent to the Claude API, refusal handling.
 - **MCP server:** a real MCP client over `InMemoryTransport`, covering the tool list, schemas, calls, errors and argument validation.

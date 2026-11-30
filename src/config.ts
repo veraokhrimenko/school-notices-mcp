@@ -19,6 +19,10 @@ const EnvSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().optional(),
   TELEGRAM_CHAT_ID: z.string().optional(),
   STATE_FILE: z.string().optional(),
+  NOTIFY_MAX_AGE_DAYS: z
+    .string()
+    .regex(/^(\d+|all)$/, "expected a whole number of days or 'all'")
+    .default("1"),
 });
 
 export interface Config {
@@ -27,6 +31,8 @@ export interface Config {
     | { type: "demo"; file: string };
   claude: { apiKeyPresent: boolean; model: string; effort: (typeof EFFORTS)[number] };
   telegram: { botToken: string; chatId: string } | null;
+  /** Send only notices from the last N days (0 = today, 1 = today and yesterday); undefined = no limit. */
+  notify: { maxAgeDays: number | undefined };
   stateFile: string;
 }
 
@@ -81,6 +87,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, envFile = path.
       e.TELEGRAM_BOT_TOKEN && e.TELEGRAM_CHAT_ID
         ? { botToken: e.TELEGRAM_BOT_TOKEN, chatId: e.TELEGRAM_CHAT_ID }
         : null,
+    notify: { maxAgeDays: e.NOTIFY_MAX_AGE_DAYS === "all" ? undefined : Number(e.NOTIFY_MAX_AGE_DAYS) },
     stateFile: resolveFromRoot(e.STATE_FILE ?? "data/state.json"),
   };
 }

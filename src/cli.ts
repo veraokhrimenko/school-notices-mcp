@@ -2,7 +2,9 @@
 /**
  * Command line entry for scheduled runs (cron / launchd), without an MCP client:
  *
- *   school-notices check [--dry-run] [--max N]   translate new notices and send them to Telegram
+ *   school-notices check [--dry-run] [--max N] [--days N|all]
+ *                                                translate recent unsent notices and send them to Telegram
+ *                                                (--days: 0 = today, 1 = today and yesterday; default NOTIFY_MAX_AGE_DAYS)
  *   school-notices list [--new] [--limit N]      print notices
  *   school-notices init                          mark everything currently published as sent
  */
@@ -19,6 +21,7 @@ async function main(): Promise<number> {
       new: { type: "boolean", default: false },
       max: { type: "string" },
       limit: { type: "string" },
+      days: { type: "string" },
     },
   });
   const command = positionals[0] ?? "check";
@@ -27,15 +30,21 @@ async function main(): Promise<number> {
 
   switch (command) {
     case "check": {
+      const days = values.days;
+      if (days !== undefined && !/^(\d+|all)$/.test(days)) {
+        console.error(`--days expects a whole number of days or "all", got "${days}"`);
+        return 2;
+      }
       const result = await service.checkAndNotify({
         dryRun: values["dry-run"],
         max: values.max ? Number(values.max) : undefined,
+        maxAgeDays: days === undefined ? undefined : days === "all" ? null : Number(days),
       });
       if (result.dry_run) {
         for (const m of result.messages) console.log(`${m.text}\n${"─".repeat(40)}`);
       }
       console.log(
-        `${stamp} new=${result.new_count} sent=${result.sent.length} remaining=${result.remaining} errors=${result.errors.length}${
+        `${stamp} new=${result.new_count} sent=${result.sent.length} remaining=${result.remaining} skipped_old=${result.skipped_old} errors=${result.errors.length}${
           result.dry_run ? " (dry run)" : ""
         }`,
       );
@@ -57,7 +66,7 @@ async function main(): Promise<number> {
       return 0;
     }
     default:
-      console.error(`Unknown command "${command}". Use: check [--dry-run] [--max N] | list [--new] [--limit N] | init`);
+      console.error(`Unknown command "${command}". Use: check [--dry-run] [--max N] [--days N|all] | list [--new] [--limit N] | init`);
       return 2;
   }
 }

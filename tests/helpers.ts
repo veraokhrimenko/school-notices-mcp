@@ -41,12 +41,24 @@ export class FakeNotifier implements Notifier {
   }
 }
 
-export async function makeService(notices: Notice[], options: { translator?: Translator | null; notifier?: Notifier | null } = {}) {
+export async function makeService(
+  notices: Notice[],
+  options: { translator?: Translator | null; notifier?: Notifier | null; maxAgeDays?: number; now?: () => number } = {},
+) {
   const dir = await mkdtemp(path.join(tmpdir(), "school-notices-"));
   const source = new FakeSource(notices);
   const translator = options.translator === undefined ? new FakeTranslator() : options.translator;
   const notifier = options.notifier === undefined ? new FakeNotifier() : options.notifier;
   const stateFile = path.join(dir, "state.json");
-  const service = new NoticeService({ source, translator, notifier, store: new StateStore(stateFile), model: "test-model", cacheTtlMs: 0 });
+  const service = new NoticeService({
+    source,
+    translator,
+    notifier,
+    store: new StateStore(stateFile),
+    model: "test-model",
+    cacheTtlMs: 0,
+    maxAgeDays: options.maxAgeDays,
+    now: options.now,
+  });
   return { service, source, translator, notifier, stateFile };
 }
