@@ -1,10 +1,13 @@
 import makeFetchCookie from "fetch-cookie";
 import { CookieJar } from "tough-cookie";
-import { type Notice, type NoticeSource, UserFacingError } from "../types.js";
-import { looksLikeLoginPage, parseAnnouncementsHtml } from "./librus-parser.js";
+import { type MessageListItem, type Notice, type NoticeSource, UserFacingError } from "../types.js";
+import { looksLikeLoginPage, parseAnnouncementsHtml, parseInboxHtml, parseMessageHtml } from "./librus-parser.js";
 
 const USER_AGENT =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/** The inbox shows 50 messages per page; reading more than this many pages per run is never needed. */
+const MAX_INBOX_PAGES = 5;
 
 export interface LibrusOptions {
   login: string;
@@ -16,7 +19,7 @@ export interface LibrusOptions {
 }
 
 /**
- * Reads announcements ("Ogłoszenia") from Librus Synergia.
+ * Reads announcements ("Ogłoszenia") and received messages ("Wiadomości") from Librus Synergia.
  *
  * Librus has no public API for parents, so this follows the same flow as the browser
  * (and as the open-source clients librus-apix and librus-api):
@@ -24,7 +27,8 @@ export interface LibrusOptions {
  *   2. POST api /OAuth/Authorization?client_id=46  (action=login, login, pass) -> JSON {status, goTo}
  *   3. GET  the continuation (goTo or /OAuth/Authorization/2FA) -> redirects back to Synergia,
  *      which sets the DZIENNIKSID / SDZIENNIKSID session cookies
- *   4. GET  synergia /ogloszenia and parse the HTML
+ *   4. GET  synergia /ogloszenia, /wiadomosci/1/5 (inbox) or /wiadomosci/1/5/<id>/f0 (one message)
+ *      and parse the HTML
  */
 export class LibrusSource implements NoticeSource {
   readonly name = "librus";
@@ -43,19 +47,61 @@ export class LibrusSource implements NoticeSource {
   }
 
   async fetchNotices(): Promise<Notice[]> {
-    if (!this.loggedIn) await this.login();
+    return parseAnnouncementsHtml(await this.getPage("/ogloszenia", "the announcements page"));
+  }
 
-    let html = await this.getAnnouncementsPage();
+  /** Lists received messages (all inbox pages, up to MAX_INBOX_PAGES) without opening any of them. */
+  async listMessages(): Promise<MessageListItem[]> {
+    const first = parseInboxHtml(await this.getPage("/wiadomosci/1/5", "the inbox"));
+    const messages = [...first.messages];
+    for (let page = 2; page <= Math.min(first.pages, MAX_INBOX_PAGES); page++) {
+      // The inbox pager posts the page number back to the same address.
+      const html = await this.getPage("/wiadomosci/1/5", "the inbox", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ numer_strony105: String(page), porcjowanie_pojemnik105: "105" }),
+      });
+      messages.push(...parseInboxHtml(html).messages);
+    }
+    return messages;
+  }
+
+  /** Opens one received message. Librus marks it as read, as it does when you open it in the browser. */
+  async getMessage(id: string): Promise<Notice> {
+    const librusId = /^msg-(\d+)$/.exec(id)?.[1];
+    if (!librusId) throw new UserFacingError(`"${id}" is not a message id (expected msg-<number>).`);
+    const html = await this.getPage(`/wiadomosci/1/5/${librusId}/f0`, "the message");
+    try {
+      return parseMessageHtml(html, id);
+    } catch (error) {
+      throw new UserFacingError(`Librus: could not read message ${id}: ${(error as Error).message}.`);
+    }
+  }
+
+  /** Fetches a Synergia page, logging in first, and once more if the session has expired. */
+  private async getPage(path: string, what: string, init: RequestInit = {}): Promise<string> {
+    if (!this.loggedIn) await this.login();
+    let html = await this.request(path, what, init);
     if (looksLikeLoginPage(html)) {
-      // The session expired between calls: log in again once.
       this.resetSession();
       await this.login();
-      html = await this.getAnnouncementsPage();
+      html = await this.request(path, what, init);
       if (looksLikeLoginPage(html)) {
-        throw new UserFacingError("Librus: could not open the announcements page after logging in.");
+        throw new UserFacingError(`Librus: could not open ${what} after logging in.`);
       }
     }
-    return parseAnnouncementsHtml(html);
+    return html;
+  }
+
+  private async request(path: string, what: string, init: RequestInit): Promise<string> {
+    const res = await this.http(`${this.synergia}${path}`, {
+      ...init,
+      headers: this.headers({ Referer: `${this.synergia}/uczen/index`, ...(init.headers as Record<string, string>) }),
+    });
+    if (!res.ok) {
+      throw new UserFacingError(`Librus: ${what} returned HTTP ${res.status}.`);
+    }
+    return res.text();
   }
 
   private resetSession(): void {
@@ -117,15 +163,5 @@ export class LibrusSource implements NoticeSource {
       );
     }
     this.loggedIn = true;
-  }
-
-  private async getAnnouncementsPage(): Promise<string> {
-    const res = await this.http(`${this.synergia}/ogloszenia`, {
-      headers: this.headers({ Referer: `${this.synergia}/uczen/index` }),
-    });
-    if (!res.ok) {
-      throw new UserFacingError(`Librus: the announcements page returned HTTP ${res.status}.`);
-    }
-    return res.text();
   }
 }

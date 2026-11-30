@@ -23,6 +23,18 @@ describe("formatNoticeMessage", () => {
   });
 });
 
+describe("formatNoticeMessage for messages", () => {
+  it("marks a message with an envelope and notes an attachment", () => {
+    const text = formatNoticeMessage(
+      { id: "msg-1", kind: "message", title: "Strój", author: "Anna Kowalska", date: "2026-11-30 12:20:32", content: "...", hasAttachment: true },
+      { title: "[uk] Clothes", content: "[uk] Text", summary: "[uk] Prepare clothes." },
+    );
+    expect(text.split("\n")[0]).toBe("✉️ <b>[uk] Clothes</b>");
+    expect(text).toContain("📅 2026-11-30 12:20:32 · 👤 Anna Kowalska");
+    expect(text).toContain("📎 <i>Has an attachment: open the message in Librus to see it.</i>");
+  });
+});
+
 describe("splitMessage", () => {
   it("keeps short messages whole", () => {
     expect(splitMessage("abc", 10)).toEqual(["abc"]);

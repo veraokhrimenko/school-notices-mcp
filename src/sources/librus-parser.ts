@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import * as cheerio from "cheerio";
-import type { Notice } from "../types.js";
+import type { MessageListItem, Notice } from "../types.js";
 
 /** Stable id for a notice: the portal page has no ids, so hash the fields that identify it. */
 export function noticeId(title: string, date: string, author: string): string {
@@ -79,8 +79,82 @@ export function parseAnnouncementsHtml(html: string): Notice[] {
   return notices;
 }
 
-/** True when Synergia served its login page instead of the requested one (session expired). */
+/**
+ * True when Synergia served its login page instead of the requested one (session expired).
+ * `/loguj` with the slash, so the "/wyloguj" (log out) link on every page does not match.
+ */
 export function looksLikeLoginPage(html: string): boolean {
   const $ = cheerio.load(html);
-  return $("table.decorated").length === 0 && ($("form[action*='loguj']").length > 0 || /portal\.librus\.pl\/rodzina/i.test(html));
+  return $("form[action*='/loguj'], input[type='password']").length > 0;
+}
+
+/** Inbox row link: /wiadomosci/1/5/<message id>/f0 */
+const MESSAGE_LINK = /\/wiadomosci\/1\/5\/(\d+)/;
+
+/** "msg-123" for Librus message 123. */
+export const messageId = (librusId: string | number) => `msg-${librusId}`;
+
+/**
+ * Parses the received-messages list, https://synergia.librus.pl/wiadomosci/1/5.
+ *
+ * Rows of `table.decorated.stretch` have six cells: checkbox, attachment icon, sender,
+ * subject, sent date, delete. Unread messages are rendered in bold (a `font-weight: bold`
+ * style on a cell, or a <b>/<strong> element). The pager reads "Strona 1 z 2".
+ */
+export function parseInboxHtml(html: string): { messages: MessageListItem[]; pages: number } {
+  const $ = cheerio.load(html);
+  const messages: MessageListItem[] = [];
+
+  $("table.decorated.stretch tbody tr").each((_, row) => {
+    const $row = $(row);
+    const cells = $row.children("td");
+    const href = $row.find("a[href*='/wiadomosci/1/5/']").first().attr("href") ?? "";
+    const match = MESSAGE_LINK.exec(href);
+    if (!match || cells.length < 5) return; // e.g. the "Brak wiadomości" row of an empty inbox
+
+    messages.push({
+      id: messageId(match[1]!),
+      sender: oneLine(cells.eq(2).text()),
+      subject: oneLine(cells.eq(3).text()),
+      date: oneLine(cells.eq(4).text()),
+      unread: $row.find("[style*='bold'], b, strong").length > 0,
+      hasAttachment: cells.eq(1).find("img").length > 0,
+    });
+  });
+
+  const pager = /Strona\s+\d+\s+z\s+(\d+)/.exec($("div.pagination").text());
+  return { messages, pages: pager ? Number(pager[1]) : 1 };
+}
+
+/**
+ * Parses one message page, https://synergia.librus.pl/wiadomosci/1/5/<id>/f0.
+ * Header rows are `<td class="medium left">label</td><td class="left">value</td>`
+ * ("Nadawca", "Temat", "Wysłano"); the text is in `.container-message-content`.
+ */
+export function parseMessageHtml(html: string, id: string): Notice {
+  const $ = cheerio.load(html);
+  const body = $(".container-message-content").first();
+  if (body.length === 0) {
+    throw new Error("message text not found on the page");
+  }
+
+  const header: Record<string, string> = {};
+  $("tr").each((_, tr) => {
+    const cells = $(tr).children("td");
+    if (cells.length < 2 || !cells.first().hasClass("medium")) return;
+    const label = oneLine(cells.first().text()).toLowerCase();
+    const value = oneLine(cells.last().text());
+    if (label.startsWith("nadawca")) header.sender ??= value;
+    else if (label.startsWith("temat")) header.subject ??= value;
+    else if (label.startsWith("wysłano") || label.startsWith("wyslano") || label.startsWith("data")) header.date ??= value;
+  });
+
+  return {
+    id,
+    kind: "message",
+    title: header.subject ?? "",
+    author: header.sender ?? "",
+    date: header.date ?? "",
+    content: htmlToText(body.html() ?? ""),
+  };
 }

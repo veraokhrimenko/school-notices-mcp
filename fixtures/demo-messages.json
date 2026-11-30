@@ -1,0 +1,29 @@
+[
+  {
+    "id": "msg-1003",
+    "sender": "Anna Kowalska",
+    "subject": "Strój na jasełka",
+    "date": "2026-11-29 18:42:10",
+    "unread": true,
+    "hasAttachment": false,
+    "content": "Dzień dobry,\n\nuprzejmie proszę o przygotowanie dla dziecka białej koszulki i ciemnych spodni na jasełka 18 grudnia. Próba generalna odbędzie się 17 grudnia po lekcjach, do godz. 15:30.\n\nPozdrawiam,\nAnna Kowalska"
+  },
+  {
+    "id": "msg-1002",
+    "sender": "Piotr Zieliński",
+    "subject": "Zaległa praca domowa z matematyki",
+    "date": "2026-11-27 09:15:00",
+    "unread": true,
+    "hasAttachment": true,
+    "content": "Szanowni Państwo,\n\ninformuję, że syn nie oddał dwóch prac domowych z matematyki (str. 54 i 61). Proszę o dopilnowanie, aby uzupełnił je do piątku 4 grudnia. Zadania są w załączniku.\n\nZ wyrazami szacunku,\nPiotr Zieliński"
+  },
+  {
+    "id": "msg-1001",
+    "sender": "Sekretariat szkoły",
+    "subject": "Aktualizacja danych kontaktowych",
+    "date": "2026-11-20 11:00:00",
+    "unread": false,
+    "hasAttachment": false,
+    "content": "Prosimy o sprawdzenie i ewentualną aktualizację numerów telefonów rodziców w sekretariacie szkoły."
+  }
+]

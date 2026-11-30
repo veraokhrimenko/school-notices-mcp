@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Translation } from "./types.js";
+import type { Notice, Translation } from "./types.js";
 
 interface StateData {
   version: 1;
@@ -8,9 +8,14 @@ interface StateData {
   sent: Record<string, string>;
   /** Notice id -> cached translation, so a notice is translated (and paid for) once. */
   translations: Record<string, Translation & { model: string; translatedAt: string }>;
+  /**
+   * Unread messages this program opened but has not delivered yet. Opening a message marks it
+   * as read in Librus, so without this record a failed or dry run would lose it for good.
+   */
+  pendingMessages: Record<string, Notice & { openedAt: string }>;
 }
 
-const empty = (): StateData => ({ version: 1, sent: {}, translations: {} });
+const empty = (): StateData => ({ version: 1, sent: {}, translations: {}, pendingMessages: {} });
 
 /**
  * Small JSON file that remembers which notices were already sent and their translations.
@@ -26,7 +31,12 @@ export class StateStore {
   async reload(): Promise<void> {
     try {
       const parsed = JSON.parse(await readFile(this.file, "utf8")) as Partial<StateData>;
-      this.data = { version: 1, sent: parsed.sent ?? {}, translations: parsed.translations ?? {} };
+      this.data = {
+        version: 1,
+        sent: parsed.sent ?? {},
+        translations: parsed.translations ?? {},
+        pendingMessages: parsed.pendingMessages ?? {},
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         this.data = empty();
@@ -47,8 +57,10 @@ export class StateStore {
     return id in this.data.sent;
   }
 
+  /** Marks a notice as delivered; it is no longer pending. */
   markSent(id: string, at = new Date()): void {
     this.data.sent[id] = at.toISOString();
+    delete this.data.pendingMessages[id];
   }
 
   getTranslation(id: string): Translation | undefined {
@@ -58,5 +70,20 @@ export class StateStore {
 
   setTranslation(id: string, translation: Translation, model: string, at = new Date()): void {
     this.data.translations[id] = { ...translation, model, translatedAt: at.toISOString() };
+  }
+
+  getPendingMessage(id: string): Notice | undefined {
+    const pending = this.data.pendingMessages[id];
+    if (!pending) return undefined;
+    const { openedAt: _openedAt, ...notice } = pending;
+    return notice;
+  }
+
+  setPendingMessage(message: Notice, at = new Date()): void {
+    this.data.pendingMessages[message.id] = { ...message, openedAt: at.toISOString() };
+  }
+
+  pendingMessageIds(): string[] {
+    return Object.keys(this.data.pendingMessages);
   }
 }

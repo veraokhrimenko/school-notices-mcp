@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { NoticeService } from "../src/service.js";
 import { StateStore } from "../src/store.js";
-import type { Notice, NoticeSource, Notifier, Translation, Translator } from "../src/types.js";
+import type { MessageListItem, Notice, NoticeSource, Notifier, Translation, Translator } from "../src/types.js";
 
 export const notice = (id: string, date: string, title = `Ogłoszenie ${id}`): Notice => ({
   id,
@@ -13,13 +13,42 @@ export const notice = (id: string, date: string, title = `Ogłoszenie ${id}`): N
   content: `Treść ogłoszenia ${id}.`,
 });
 
+export type FakeMessage = MessageListItem & { content: string };
+
+export const message = (librusId: number, date: string, unread = true, hasAttachment = false): FakeMessage => ({
+  id: `msg-${librusId}`,
+  sender: "Anna Kowalska",
+  subject: `Wiadomość ${librusId}`,
+  date,
+  unread,
+  hasAttachment,
+  content: `Treść wiadomości ${librusId}.`,
+});
+
+/** In-memory source. Opening a message marks it as read, as Librus does. */
 export class FakeSource implements NoticeSource {
   readonly name = "fake";
   calls = 0;
-  constructor(public notices: Notice[]) {}
+  opened: string[] = [];
+  failInbox = false;
+  constructor(
+    public notices: Notice[],
+    public messages: FakeMessage[] = [],
+  ) {}
   async fetchNotices(): Promise<Notice[]> {
     this.calls++;
     return this.notices;
+  }
+  async listMessages(): Promise<MessageListItem[]> {
+    if (this.failInbox) throw new Error("inbox unavailable");
+    return this.messages.map(({ content: _content, ...m }) => ({ ...m }));
+  }
+  async getMessage(id: string): Promise<Notice> {
+    const m = this.messages.find((x) => x.id === id);
+    if (!m) throw new Error(`no message ${id}`);
+    this.opened.push(id);
+    m.unread = false;
+    return { id, kind: "message", title: m.subject, author: m.sender, date: m.date, content: m.content };
   }
 }
 
@@ -43,10 +72,16 @@ export class FakeNotifier implements Notifier {
 
 export async function makeService(
   notices: Notice[],
-  options: { translator?: Translator | null; notifier?: Notifier | null; maxAgeDays?: number; now?: () => number } = {},
+  options: {
+    translator?: Translator | null;
+    notifier?: Notifier | null;
+    maxAgeDays?: number;
+    now?: () => number;
+    messages?: FakeMessage[];
+  } = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), "school-notices-"));
-  const source = new FakeSource(notices);
+  const source = new FakeSource(notices, options.messages);
   const translator = options.translator === undefined ? new FakeTranslator() : options.translator;
   const notifier = options.notifier === undefined ? new FakeNotifier() : options.notifier;
   const stateFile = path.join(dir, "state.json");

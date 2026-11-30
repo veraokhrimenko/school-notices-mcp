@@ -4,6 +4,12 @@ import { LibrusSource } from "../src/sources/librus.js";
 import { UserFacingError } from "../src/types.js";
 
 const announcementsHtml = readFileSync(new URL("./fixtures/ogloszenia.html", import.meta.url), "utf8");
+const inboxPage1 = readFileSync(new URL("./fixtures/wiadomosci.html", import.meta.url), "utf8");
+const inboxPage2 = inboxPage1
+  .replace(/7500000/g, "7400000")
+  .replace(/7498547/g, "7300000")
+  .replace("Strona 1 z 2", "Strona 2 z 2");
+const messageHtml = readFileSync(new URL("./fixtures/wiadomosc.html", import.meta.url), "utf8");
 const loginPageHtml = `<html><body><form action="https://synergia.librus.pl/loguj" method="post"></form></body></html>`;
 
 const redirect = (location: string, cookies: string[] = []) =>
@@ -55,6 +61,14 @@ function fakeLibrus(password = "secret") {
         return new Response("<html>Witamy</html>");
       case "GET synergia.librus.pl/ogloszenia":
         return new Response(session && cookie.includes(`DZIENNIKSID=${session}`) ? announcementsHtml : loginPageHtml);
+      case "GET synergia.librus.pl/wiadomosci/1/5":
+        return new Response(cookie.includes(`DZIENNIKSID=${session}`) ? inboxPage1 : loginPageHtml);
+      case "POST synergia.librus.pl/wiadomosci/1/5": {
+        const form = new URLSearchParams(String(init?.body));
+        return new Response(form.get("numer_strony105") === "2" ? inboxPage2 : inboxPage1);
+      }
+      case "GET synergia.librus.pl/wiadomosci/1/5/7500000/f0":
+        return new Response(cookie.includes(`DZIENNIKSID=${session}`) ? messageHtml : loginPageHtml);
       default:
         return new Response("not found", { status: 404 });
     }
@@ -111,6 +125,30 @@ describe("LibrusSource", () => {
 
     expect(notices).toHaveLength(2);
     expect(librus.logins).toBe(2);
+  });
+
+  it("lists messages from every inbox page and opens one message", async () => {
+    const librus = fakeLibrus();
+    const source = new LibrusSource({ login: "rodzic", password: "secret", fetch: librus.fetchImpl as typeof fetch });
+
+    const messages = await source.listMessages();
+    const opened = await source.getMessage("msg-7500000");
+
+    expect(messages.map((m) => m.id)).toEqual(["msg-7500000", "msg-7498547", "msg-7400000", "msg-7300000"]);
+    expect(librus.requests.filter((r) => r.includes("wiadomosci"))).toEqual([
+      "GET synergia.librus.pl/wiadomosci/1/5",
+      "POST synergia.librus.pl/wiadomosci/1/5",
+      "GET synergia.librus.pl/wiadomosci/1/5/7500000/f0",
+    ]);
+    expect(opened).toMatchObject({ id: "msg-7500000", kind: "message", title: "Strój na jasełka" });
+    expect(librus.logins).toBe(1);
+  });
+
+  it("rejects a malformed message id without calling Librus", async () => {
+    const librus = fakeLibrus();
+    const source = new LibrusSource({ login: "rodzic", password: "secret", fetch: librus.fetchImpl as typeof fetch });
+    await expect(source.getMessage("7500000")).rejects.toThrow(/not a message id/);
+    expect(librus.requests).toEqual([]);
   });
 
   it("reports the portal's message on a wrong password", async () => {

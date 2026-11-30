@@ -11,7 +11,7 @@ export function createService(config: Config): NoticeService {
   const source =
     config.source.type === "librus"
       ? new LibrusSource({ login: config.source.login, password: config.source.password })
-      : new DemoSource(config.source.file);
+      : new DemoSource(config.source.file, config.source.messagesFile);
 
   const translator = config.claude.apiKeyPresent
     ? new ClaudeTranslator({ model: config.claude.model, effort: config.claude.effort })

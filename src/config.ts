@@ -13,6 +13,7 @@ const EnvSchema = z.object({
   LIBRUS_LOGIN: z.string().optional(),
   LIBRUS_PASSWORD: z.string().optional(),
   DEMO_NOTICES_FILE: z.string().optional(),
+  DEMO_MESSAGES_FILE: z.string().optional(),
   ANTHROPIC_API_KEY: z.string().optional(),
   CLAUDE_MODEL: z.string().default("claude-opus-5-5"),
   CLAUDE_EFFORT: z.enum(EFFORTS).default("low"),
@@ -28,7 +29,7 @@ const EnvSchema = z.object({
 export interface Config {
   source:
     | { type: "librus"; login: string; password: string }
-    | { type: "demo"; file: string };
+    | { type: "demo"; file: string; messagesFile: string };
   claude: { apiKeyPresent: boolean; model: string; effort: (typeof EFFORTS)[number] };
   telegram: { botToken: string; chatId: string } | null;
   /** Send only notices from the last N days (0 = today, 1 = today and yesterday); undefined = no limit. */
@@ -73,7 +74,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, envFile = path.
     }
     source = { type: "librus", login: e.LIBRUS_LOGIN, password: e.LIBRUS_PASSWORD };
   } else {
-    source = { type: "demo", file: resolveFromRoot(e.DEMO_NOTICES_FILE ?? "fixtures/demo-notices.json") };
+    source = {
+      type: "demo",
+      file: resolveFromRoot(e.DEMO_NOTICES_FILE ?? "fixtures/demo-notices.json"),
+      messagesFile: resolveFromRoot(e.DEMO_MESSAGES_FILE ?? "fixtures/demo-messages.json"),
+    };
   }
 
   if (Boolean(e.TELEGRAM_BOT_TOKEN) !== Boolean(e.TELEGRAM_CHAT_ID)) {

@@ -1,6 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { htmlToText, looksLikeLoginPage, noticeId, parseAnnouncementsHtml } from "../src/sources/librus-parser.js";
+import {
+  htmlToText,
+  looksLikeLoginPage,
+  noticeId,
+  parseAnnouncementsHtml,
+  parseInboxHtml,
+  parseMessageHtml,
+} from "../src/sources/librus-parser.js";
 
 const fixture = readFileSync(new URL("./fixtures/ogloszenia.html", import.meta.url), "utf8");
 
@@ -54,5 +61,47 @@ describe("looksLikeLoginPage", () => {
   it("detects the Synergia login page but not the announcements page", () => {
     expect(looksLikeLoginPage(`<form action="/loguj" method="post"><input name="login"></form>`)).toBe(true);
     expect(looksLikeLoginPage(fixture)).toBe(false);
+  });
+});
+
+const inbox = readFileSync(new URL("./fixtures/wiadomosci.html", import.meta.url), "utf8");
+const messagePage = readFileSync(new URL("./fixtures/wiadomosc.html", import.meta.url), "utf8");
+
+describe("parseInboxHtml", () => {
+  it("reads id, sender, subject, date, unread and attachment of each message, and the page count", () => {
+    const { messages, pages } = parseInboxHtml(inbox);
+
+    expect(pages).toBe(2);
+    expect(messages).toEqual([
+      { id: "msg-7500000", sender: "Anna Kowalska", subject: "Strój na jasełka", date: "2026-11-30 12:20:32", unread: true, hasAttachment: false },
+      { id: "msg-7498547", sender: "Piotr Zieliński", subject: "Zaległa praca domowa", date: "2026-11-27 09:15:00", unread: false, hasAttachment: true },
+    ]);
+  });
+
+  it("returns no messages for an empty inbox", () => {
+    const html = `<table class="decorated stretch"><tbody><tr class="line0"><td colspan="6">Brak wiadomości</td></tr></tbody></table>`;
+    expect(parseInboxHtml(html)).toEqual({ messages: [], pages: 1 });
+  });
+});
+
+describe("parseMessageHtml", () => {
+  it("reads the header fields and the text", () => {
+    expect(parseMessageHtml(messagePage, "msg-7500000")).toEqual({
+      id: "msg-7500000",
+      kind: "message",
+      title: "Strój na jasełka",
+      author: "Anna Kowalska (Kowalska Anna)",
+      date: "2026-11-30 12:20:32",
+      content: "Dzień dobry,\n\nproszę o białą koszulkę & ciemne spodnie na 18 grudnia.\n\nPozdrawiam",
+    });
+  });
+
+  it("fails clearly when the page has no message text", () => {
+    expect(() => parseMessageHtml("<html></html>", "msg-1")).toThrow("message text not found");
+  });
+
+  it("is not mistaken for a login page because of the log-out link", () => {
+    expect(looksLikeLoginPage(messagePage)).toBe(false);
+    expect(looksLikeLoginPage(inbox)).toBe(false);
   });
 });

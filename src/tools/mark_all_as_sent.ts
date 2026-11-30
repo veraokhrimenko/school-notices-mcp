@@ -10,7 +10,7 @@ export function registerMarkAllAsSent(server: McpServer, service: NoticeService)
     {
       title: "Mark all as sent",
       description:
-        "Marks every announcement currently on the portal as already sent, so check_and_notify delivers only announcements published from now on. Use once before the first scheduled run.",
+        "Marks every announcement and every received message currently on the portal as already sent (messages are not opened), so check_and_notify delivers only what arrives from now on.",
       inputSchema: {},
       outputSchema: { marked: z.number() },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },

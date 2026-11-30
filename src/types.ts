@@ -8,6 +8,23 @@ export interface Notice {
   date: string;
   /** Plain text with paragraph breaks preserved. */
   content: string;
+  /** "announcement" (Ogłoszenia, the default) or "message" (Wiadomości). */
+  kind?: "announcement" | "message";
+  /** The message has a file attached in Librus (attachments are not downloaded). */
+  hasAttachment?: boolean;
+}
+
+/** A received message as listed in the inbox, without its text. */
+export interface MessageListItem {
+  /** "msg-" followed by the Librus message id. */
+  id: string;
+  sender: string;
+  subject: string;
+  /** As the portal shows it, e.g. "2026-11-30 12:20:32". */
+  date: string;
+  /** Shown as unread in Librus. */
+  unread: boolean;
+  hasAttachment: boolean;
 }
 
 /** Ukrainian translation of a notice. */
@@ -21,7 +38,12 @@ export interface Translation {
 /** Where notices come from (Librus, demo fixtures, ...). */
 export interface NoticeSource {
   readonly name: string;
+  /** Announcements (Ogłoszenia). */
   fetchNotices(): Promise<Notice[]>;
+  /** Received messages (Wiadomości) without their text. Listing does not change their read status. */
+  listMessages?(): Promise<MessageListItem[]>;
+  /** One received message with its full text. On Librus, opening a message marks it as read. */
+  getMessage?(id: string): Promise<Notice>;
 }
 
 export interface Translator {

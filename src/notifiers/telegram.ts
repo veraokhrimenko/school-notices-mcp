@@ -7,17 +7,22 @@ export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Builds the Telegram message (HTML parse mode) for one translated notice. */
+/** Builds the Telegram message (HTML parse mode) for one translated announcement or message. */
 export function formatNoticeMessage(notice: Notice, translation: Translation): string {
+  const isMessage = notice.kind === "message";
   const lines = [
-    `🏫 <b>${escapeHtml(translation.title)}</b>`,
-    `📅 ${escapeHtml(notice.date)} · ✍️ ${escapeHtml(notice.author)}`,
+    `${isMessage ? "✉️" : "🏫"} <b>${escapeHtml(translation.title)}</b>`,
+    `📅 ${escapeHtml(notice.date)} · ${isMessage ? "👤" : "✍️"} ${escapeHtml(notice.author)}`,
     "",
   ];
   if (translation.summary.trim()) {
     lines.push(`📌 <b>Summary:</b> ${escapeHtml(translation.summary.trim())}`, "");
   }
-  lines.push(escapeHtml(translation.content.trim()), "", `🇵🇱 <i>${escapeHtml(notice.title)}</i>`);
+  lines.push(escapeHtml(translation.content.trim()), "");
+  if (notice.hasAttachment) {
+    lines.push("📎 <i>Has an attachment: open the message in Librus to see it.</i>", "");
+  }
+  lines.push(`🇵🇱 <i>${escapeHtml(notice.title)}</i>`);
   return lines.join("\n");
 }
 
