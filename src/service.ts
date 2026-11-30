@@ -5,6 +5,9 @@ import {
   type Notice,
   type NoticeSource,
   type Notifier,
+  type RelevanceChecker,
+  type RelevanceDecision,
+  type RelevanceInput,
   type Translation,
   type Translator,
   UserFacingError,
@@ -27,6 +30,8 @@ export interface NoticeServiceDeps {
    * limited by date: every unread one is sent.
    */
   maxAgeDays?: number;
+  /** When set, only items that concern this class (or the whole school) are sent. */
+  relevance?: { checker: RelevanceChecker; childClass: string } | null;
   now?: () => number;
 }
 
@@ -54,6 +59,8 @@ export interface CheckResult {
   new_messages: number;
   /** Announcements not sent yet but older than the max_age_days window; they are never sent. */
   skipped_old: number;
+  /** Items left out because they concern other classes only (unopened messages stay unread in Librus). */
+  skipped_other_classes: { id: string; title: string; audience: string }[];
   /** Ids sent to Telegram in this run (empty on a dry run). */
   sent: string[];
   /** Items left for the next run because of the `max` limit. */
@@ -69,8 +76,12 @@ interface Candidate {
   id: string;
   title: string;
   date: string;
+  /** What the class check sees (a message only by its subject and sender). */
+  input: RelevanceInput;
   load: () => Promise<Notice>;
 }
+
+type CheckOptions = { maxAgeDays?: number | null; includeMessages?: boolean; classFilter?: boolean };
 
 /** The local calendar date `daysBack` days before `ms`, as YYYY-MM-DD. */
 export function localDate(ms: number, daysBack = 0): string {
@@ -195,15 +206,15 @@ export class NoticeService {
    * Sends to Telegram, oldest first:
    * - announcements not sent yet from the last `maxAgeDays` days (with a daily run at 17:00 and
    *   maxAgeDays = 1: today's plus yesterday's published after the previous run);
-   * - every message that is unread in Librus and not sent yet, whatever its date.
+   * - every message that is unread in Librus and not sent yet, whatever its date;
+   * keeping, when a class is configured, only items that concern that class or the whole school
+   * (a message is judged by its subject before it is opened, so a skipped one stays unread).
    *
    * A message is opened only when its turn comes, and is kept in the state file from then on
    * until it is delivered. Each item is marked as sent right after its message goes out, so a
    * failure halfway never causes duplicates on the next run.
    */
-  async checkAndNotify(
-    options: { dryRun?: boolean; max?: number; maxAgeDays?: number | null; includeMessages?: boolean } = {},
-  ): Promise<CheckResult> {
+  async checkAndNotify(options: CheckOptions & { dryRun?: boolean; max?: number } = {}): Promise<CheckResult> {
     const notifier = this.deps.notifier;
     const dryRun = options.dryRun ?? false;
     if (!dryRun && !notifier) {
@@ -214,39 +225,18 @@ export class NoticeService {
 
     await this.deps.store.reload();
     const store = this.deps.store;
-    const errors: CheckResult["errors"] = [];
-
-    // Announcements within the date window.
-    const unsent = (await this.fetchNotices(true)).filter((n) => !store.isSent(n.id));
-    // An explicit null in options means "no limit"; undefined falls back to the configured window.
-    const maxAgeDays = options.maxAgeDays === undefined ? this.deps.maxAgeDays : options.maxAgeDays;
-    const cutoff = maxAgeDays == null ? null : localDate(this.now(), maxAgeDays);
-    const announcements: Candidate[] = unsent
-      .filter((n) => cutoff === null || isOnOrAfter(n.date, cutoff))
-      .map((n) => ({ id: n.id, title: n.title, date: n.date, load: async () => n }));
-
-    // Unread messages, plus ones opened earlier but not delivered.
-    let messages: Candidate[] = [];
-    if ((options.includeMessages ?? true) && this.supportsMessages) {
-      try {
-        const inbox = await this.messageSource().listMessages();
-        const pending = new Set(store.pendingMessageIds());
-        messages = inbox
-          .filter((m) => !store.isSent(m.id) && (m.unread || pending.has(m.id)))
-          .map((m) => ({ id: m.id, title: m.subject, date: m.date, load: () => this.openForDelivery(m) }));
-      } catch (error) {
-        errors.push({ id: "inbox", title: "Messages", error: (error as Error).message });
-      }
-    }
-
-    const candidates = [...announcements, ...messages].sort(oldestFirst);
+    const { announcements, messages, skippedOld, errors } = await this.collectCandidates(options);
+    const { kept, skipped } = await this.applyClassFilter([...announcements, ...messages], options, errors);
+    const candidates = kept.sort(oldestFirst);
     const batch = candidates.slice(0, options.max ?? 10);
+
     const result: CheckResult = {
       dry_run: dryRun,
       new_count: candidates.length,
-      new_announcements: announcements.length,
-      new_messages: messages.length,
-      skipped_old: unsent.length - announcements.length,
+      new_announcements: candidates.filter((c) => c.input.kind === "announcement").length,
+      new_messages: candidates.filter((c) => c.input.kind === "message").length,
+      skipped_old: skippedOld,
+      skipped_other_classes: skipped,
       sent: [],
       remaining: candidates.length - batch.length,
       messages: [],
@@ -269,6 +259,114 @@ export class NoticeService {
       }
     }
     return result;
+  }
+
+  /**
+   * Shows which of the items check_and_notify would consider are kept or left out by the class
+   * filter, without translating, sending or opening anything. Decisions are cached, so the next
+   * real run does not check them again.
+   */
+  async previewClassFilter(options: CheckOptions = {}): Promise<{
+    kept: { id: string; kind: string; date: string; title: string; audience: string }[];
+    skipped: CheckResult["skipped_other_classes"];
+    errors: CheckResult["errors"];
+  }> {
+    await this.deps.store.reload();
+    const { announcements, messages, errors } = await this.collectCandidates(options);
+    const { kept, skipped } = await this.applyClassFilter([...announcements, ...messages], options, errors);
+    const childClass = this.deps.relevance?.childClass;
+    return {
+      kept: kept.sort(oldestFirst).map((c) => ({
+        id: c.id,
+        kind: c.input.kind,
+        date: c.date,
+        title: c.title,
+        audience: (childClass && this.deps.store.getRelevance(c.id, childClass)?.audience) || "no class filter",
+      })),
+      skipped,
+      errors,
+    };
+  }
+
+  /** Announcements within the date window and unread (or opened but undelivered) messages, not sent yet. */
+  private async collectCandidates(options: CheckOptions): Promise<{
+    announcements: Candidate[];
+    messages: Candidate[];
+    skippedOld: number;
+    errors: CheckResult["errors"];
+  }> {
+    const store = this.deps.store;
+    const errors: CheckResult["errors"] = [];
+
+    const unsent = (await this.fetchNotices(true)).filter((n) => !store.isSent(n.id));
+    // An explicit null in options means "no limit"; undefined falls back to the configured window.
+    const maxAgeDays = options.maxAgeDays === undefined ? this.deps.maxAgeDays : options.maxAgeDays;
+    const cutoff = maxAgeDays == null ? null : localDate(this.now(), maxAgeDays);
+    const announcements: Candidate[] = unsent
+      .filter((n) => cutoff === null || isOnOrAfter(n.date, cutoff))
+      .map((n) => ({
+        id: n.id,
+        title: n.title,
+        date: n.date,
+        input: { id: n.id, kind: "announcement", title: n.title, author: n.author, content: n.content },
+        load: async () => n,
+      }));
+
+    let messages: Candidate[] = [];
+    if ((options.includeMessages ?? true) && this.supportsMessages) {
+      try {
+        const inbox = await this.messageSource().listMessages();
+        const pending = new Set(store.pendingMessageIds());
+        messages = inbox
+          .filter((m) => !store.isSent(m.id) && (m.unread || pending.has(m.id)))
+          .map((m) => ({
+            id: m.id,
+            title: m.subject,
+            date: m.date,
+            input: { id: m.id, kind: "message", title: m.subject, author: m.sender },
+            load: () => this.openForDelivery(m),
+          }));
+      } catch (error) {
+        errors.push({ id: "inbox", title: "Messages", error: (error as Error).message });
+      }
+    }
+    return { announcements, messages, skippedOld: unsent.length - announcements.length, errors };
+  }
+
+  /**
+   * Keeps the items that concern the child's class. Each decision is cached per class. If the
+   * check fails, the item is kept: missing something important is worse than an extra message.
+   */
+  private async applyClassFilter(
+    candidates: Candidate[],
+    options: CheckOptions,
+    errors: CheckResult["errors"],
+  ): Promise<{ kept: Candidate[]; skipped: CheckResult["skipped_other_classes"] }> {
+    const relevance = this.deps.relevance;
+    if (!relevance || options.classFilter === false) return { kept: candidates, skipped: [] };
+
+    const kept: Candidate[] = [];
+    const skipped: CheckResult["skipped_other_classes"] = [];
+    for (const candidate of candidates) {
+      let decision: RelevanceDecision | undefined = this.deps.store.getRelevance(candidate.id, relevance.childClass);
+      if (!decision) {
+        try {
+          decision = await relevance.checker.check(candidate.input);
+          this.deps.store.setRelevance(candidate.id, decision, relevance.childClass);
+          await this.deps.store.save();
+        } catch (error) {
+          errors.push({
+            id: candidate.id,
+            title: candidate.title,
+            error: `class check failed, sending it anyway: ${(error as Error).message}`,
+          });
+          decision = { relevant: true, audience: "unknown" };
+        }
+      }
+      if (decision.relevant) kept.push(candidate);
+      else skipped.push({ id: candidate.id, title: candidate.title, audience: decision.audience });
+    }
+    return { kept, skipped };
   }
 
   /**

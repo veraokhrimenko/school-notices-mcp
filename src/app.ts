@@ -4,6 +4,7 @@ import { NoticeService } from "./service.js";
 import { DemoSource } from "./sources/demo.js";
 import { LibrusSource } from "./sources/librus.js";
 import { StateStore } from "./store.js";
+import { ClaudeRelevanceChecker } from "./relevance.js";
 import { ClaudeTranslator } from "./translator.js";
 
 /** Wires the service from the configuration. */
@@ -28,5 +29,16 @@ export function createService(config: Config): NoticeService {
     store: new StateStore(config.stateFile),
     model: config.claude.model,
     maxAgeDays: config.notify.maxAgeDays,
+    relevance:
+      config.childClass && config.claude.apiKeyPresent
+        ? {
+            childClass: config.childClass,
+            checker: new ClaudeRelevanceChecker({
+              childClass: config.childClass,
+              model: config.claude.model,
+              effort: config.claude.effort,
+            }),
+          }
+        : null,
   });
 }

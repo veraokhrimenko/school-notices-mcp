@@ -3,7 +3,17 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { NoticeService } from "../src/service.js";
 import { StateStore } from "../src/store.js";
-import type { MessageListItem, Notice, NoticeSource, Notifier, Translation, Translator } from "../src/types.js";
+import type {
+  MessageListItem,
+  Notice,
+  NoticeSource,
+  Notifier,
+  RelevanceChecker,
+  RelevanceDecision,
+  RelevanceInput,
+  Translation,
+  Translator,
+} from "../src/types.js";
 
 export const notice = (id: string, date: string, title = `Ogłoszenie ${id}`): Notice => ({
   id,
@@ -62,6 +72,18 @@ export class FakeTranslator implements Translator {
   }
 }
 
+/** Decides by id: ids in `otherClasses` are "for other classes", everything else is relevant. */
+export class FakeRelevanceChecker implements RelevanceChecker {
+  calls: RelevanceInput[] = [];
+  otherClasses = new Set<string>();
+  failFor = new Set<string>();
+  async check(item: RelevanceInput): Promise<RelevanceDecision> {
+    this.calls.push(item);
+    if (this.failFor.has(item.id)) throw new Error("check failed");
+    return this.otherClasses.has(item.id) ? { relevant: false, audience: "grades 7-8" } : { relevant: true, audience: "whole school" };
+  }
+}
+
 export class FakeNotifier implements Notifier {
   readonly name = "fake";
   sent: string[] = [];
@@ -78,6 +100,7 @@ export async function makeService(
     maxAgeDays?: number;
     now?: () => number;
     messages?: FakeMessage[];
+    relevance?: { checker: RelevanceChecker; childClass: string };
   } = {},
 ) {
   const dir = await mkdtemp(path.join(tmpdir(), "school-notices-"));
@@ -93,6 +116,7 @@ export async function makeService(
     model: "test-model",
     cacheTtlMs: 0,
     maxAgeDays: options.maxAgeDays,
+    relevance: options.relevance,
     now: options.now,
   });
   return { service, source, translator, notifier, stateFile };

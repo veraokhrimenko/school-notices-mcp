@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Notice, Translation } from "./types.js";
+import type { Notice, RelevanceDecision, Translation } from "./types.js";
 
 interface StateData {
   version: 1;
@@ -13,9 +13,11 @@ interface StateData {
    * as read in Librus, so without this record a failed or dry run would lose it for good.
    */
   pendingMessages: Record<string, Notice & { openedAt: string }>;
+  /** Notice id -> whether it concerns the child's class, so each item is checked (and paid for) once per class. */
+  relevance: Record<string, RelevanceDecision & { childClass: string; checkedAt: string }>;
 }
 
-const empty = (): StateData => ({ version: 1, sent: {}, translations: {}, pendingMessages: {} });
+const empty = (): StateData => ({ version: 1, sent: {}, translations: {}, pendingMessages: {}, relevance: {} });
 
 /**
  * Small JSON file that remembers which notices were already sent and their translations.
@@ -36,6 +38,7 @@ export class StateStore {
         sent: parsed.sent ?? {},
         translations: parsed.translations ?? {},
         pendingMessages: parsed.pendingMessages ?? {},
+        relevance: parsed.relevance ?? {},
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
@@ -85,5 +88,15 @@ export class StateStore {
 
   pendingMessageIds(): string[] {
     return Object.keys(this.data.pendingMessages);
+  }
+
+  /** The cached decision, if it was made for the same class. */
+  getRelevance(id: string, childClass: string): RelevanceDecision | undefined {
+    const cached = this.data.relevance[id];
+    return cached && cached.childClass === childClass ? { relevant: cached.relevant, audience: cached.audience } : undefined;
+  }
+
+  setRelevance(id: string, decision: RelevanceDecision, childClass: string, at = new Date()): void {
+    this.data.relevance[id] = { ...decision, childClass, checkedAt: at.toISOString() };
   }
 }

@@ -1,6 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { z } from "zod";
+import { describeClaudeError } from "./claude-errors.js";
 import { type Notice, type Translation, type Translator, UserFacingError } from "./types.js";
 
 const TranslationSchema = z.object({
@@ -56,16 +57,7 @@ export class ClaudeTranslator implements Translator {
         ],
       });
     } catch (error) {
-      if (error instanceof Anthropic.AuthenticationError) {
-        throw new UserFacingError("Claude API: ANTHROPIC_API_KEY is missing or invalid.");
-      }
-      if (error instanceof Anthropic.RateLimitError) {
-        throw new UserFacingError("Claude API: rate limit reached, try again a bit later.");
-      }
-      if (error instanceof Anthropic.APIError) {
-        throw new UserFacingError(`Claude API returned error ${error.status ?? ""}: ${error.message}`);
-      }
-      throw error;
+      throw describeClaudeError(error);
     }
 
     if (response.stop_reason === "refusal") {

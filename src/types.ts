@@ -50,6 +50,30 @@ export interface Translator {
   translate(notice: Notice): Promise<Translation>;
 }
 
+/**
+ * What the class check sees: an announcement with its full text, or an unopened message
+ * with only its subject and sender (opening it would mark it as read in Librus).
+ */
+export interface RelevanceInput {
+  id: string;
+  kind: "announcement" | "message";
+  title: string;
+  author: string;
+  content?: string;
+}
+
+export interface RelevanceDecision {
+  /** True when the item concerns the child's class (or the whole school). */
+  relevant: boolean;
+  /** Who the item is meant for, in a few words, e.g. "whole school", "grades 7-8". */
+  audience: string;
+}
+
+/** Decides whether an announcement or message concerns the child's class. */
+export interface RelevanceChecker {
+  check(item: RelevanceInput): Promise<RelevanceDecision>;
+}
+
 /** Delivers a ready-to-send message (Telegram HTML) to the parent. */
 export interface Notifier {
   readonly name: string;

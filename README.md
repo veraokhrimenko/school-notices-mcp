@@ -2,7 +2,7 @@
 
 An MCP server for parents whose child attends a Polish school. It reads school announcements ("Ogłoszenia") and messages from teachers ("Wiadomości") from the **Librus Synergia** e-register, translates them from Polish into Ukrainian with the **Claude API**, and sends them to **Telegram**. Each one comes with a short summary of what the parent needs to do and by when.
 
-Connect it to Claude Desktop, Claude Code or any other MCP client and ask "what's new at school?". The same logic also runs on a schedule: every day at 17:00 the day's announcements and every unread message arrive in Telegram on their own.
+Connect it to Claude Desktop, Claude Code or any other MCP client and ask "what's new at school?". The same logic also runs on a schedule: every day at 17:00 the day's announcements and every unread message arrive in Telegram on their own. With `CHILD_CLASS` set, only what concerns the child's class (or the whole school) is translated and sent.
 
 ```mermaid
 flowchart LR
@@ -25,7 +25,7 @@ flowchart LR
 | `get_notice` | Full text of one announcement in Polish plus its Ukrainian translation and summary (`translate: false` returns only the original) | translation cache only |
 | `list_messages` | Received messages (subjects in Polish), newest first, with `id`, an "unread in Librus" flag, an attachment flag and a "new" flag. Does not open them | no |
 | `get_message` | Opens one message: full text in Polish plus its Ukrainian translation and summary. Librus then shows the message as read | marks it read in Librus |
-| `check_and_notify` | Translates and sends to Telegram, oldest first: the recent announcements not sent yet (by default from today and yesterday, see `max_age_days`) and every message that is unread in Librus, whatever its date (`include_messages: false` leaves messages out). Marks each one as sent. With `dry_run: true` it only shows what it would send | yes |
+| `check_and_notify` | Translates and sends to Telegram, oldest first: the recent announcements not sent yet (by default from today and yesterday, see `max_age_days`) and every message that is unread in Librus, whatever its date (`include_messages: false` leaves messages out). With `CHILD_CLASS` set, items meant only for other classes are left out (`class_filter: false` turns this off). Marks each one as sent. With `dry_run: true` it only shows what it would send | yes |
 | `mark_all_as_sent` | Marks every announcement and message currently on the portal as sent (without opening messages), so only future ones are delivered | yes |
 
 Each tool lives in its own file, `src/tools/<tool_name>.ts`. Every tool returns text for the model and `structuredContent` matching an `outputSchema`, and carries annotations (`readOnlyHint` and so on). Failures such as a wrong password, a missing key or a message Telegram rejected come back as `isError` results with an explanation, and the server keeps running.
@@ -83,6 +83,7 @@ Then ask, for example: *"Are there new school announcements? Tell me what matter
 | `CLAUDE_MODEL` | Model used for translation, default `claude-opus-5-5` |
 | `CLAUDE_EFFORT` | `low` … `max`, default `low`: translation needs no deep reasoning |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Where to send messages (set both or neither) |
+| `CHILD_CLASS` | The child's class, e.g. `1` or `1b`. When set, only items that concern this class, its grade or the whole school are translated and sent. Unset: everything is sent |
 | `NOTIFY_MAX_AGE_DAYS` | Send only announcements from the last N days: `0` = today, `1` = today and yesterday (default), `all` = no limit. Unread messages are sent whatever their date |
 | `STATE_FILE` | State file, default `data/state.json` |
 
@@ -103,6 +104,7 @@ node dist/cli.js check --days 0         # announcements: only today's
 node dist/cli.js check --no-messages    # announcements only
 node dist/cli.js list --new             # announcements not sent yet
 node dist/cli.js messages --unread      # unread messages (does not open them)
+node dist/cli.js filter                 # what the class filter would send or leave out (sends and opens nothing)
 ```
 
 `check` sends only announcements from the last `NOTIFY_MAX_AGE_DAYS` days (default 1: today and yesterday) that were not sent before, so there is no backlog of old announcements. Messages work differently: every message that is unread in Librus and was not sent before is delivered, whatever its date. Librus shows only the publication date, not the time. Run daily at 17:00, this means: everything published today, plus yesterday's announcements that appeared after yesterday's run (the earlier ones are already marked as sent).
@@ -142,6 +144,18 @@ On Linux, or with cron on macOS (cron skips the run if the machine is asleep at 
 
 The MCP server and the scheduled run share `data/state.json`, so an announcement sent by one is never sent again by the other. `node dist/cli.js init` marks everything currently published as sent, if you ever want to start from a clean slate.
 
+## Only what concerns your child's class
+
+Many announcements are for other grades: contests for grades 4–8, secondary-school fairs for 8th graders, trips of other classes. With `CHILD_CLASS=1` (or `1b`), every candidate is first checked by Claude, in a short separate request, before anything is translated:
+
+- **Sent:** items for the whole school, all pupils or all parents; for a range of grades that includes the child's ("klasy I–III", "edukacja wczesnoszkolna"); for the child's grade or class.
+- **Left out:** items clearly meant only for other grades or classes.
+- **When it is unclear, the item is sent.** Missing something important is worse than one extra message. If the check itself fails, the item is sent too, and the failure is reported.
+- **Messages are judged by subject and sender only**, before they are opened, so a message that is left out stays unread in Librus and you can still see it there.
+- Each decision is cached in `data/state.json` per class, so an item is checked (and paid for) once; changing `CHILD_CLASS` checks items again. Left-out items are not translated, which also saves money.
+
+`node dist/cli.js filter` shows what the filter keeps and leaves out right now, with the audience Claude saw for each item, without translating, sending or opening anything. Every `check` lists the left-out items in `data/check.log`.
+
 ## Messages (Wiadomości)
 
 - **Finding unread messages.** The inbox list (`/wiadomosci/1/5`, all pages) shows unread messages in bold. Reading the list does not change anything in Librus, so `list_messages` and the start of every `check` leave messages untouched.
@@ -180,7 +194,7 @@ npm test          # vitest
 npm run typecheck
 ```
 
-64 tests, none of which touch the network:
+77 tests, none of which touch the network:
 
 - **Librus parser:** announcements with `<br>` and `<p>`, HTML entities, the positional fallback and an empty page; the inbox (unread in bold, attachments, page count, empty inbox) and a message page.
 - **Librus login:** a fake Librus that follows the whole OAuth redirect chain and checks cookies at every step; also session reuse, logging in again after the session expires, a wrong password, and reading a two-page inbox and a message.
@@ -189,6 +203,7 @@ npm run typecheck
 - **Date window:** only today's and yesterday's announcements by default, per-run overrides, the daily 17:00 scenario across two days, dates with a time and dates in an unknown format.
 - **Telegram:** formatting and escaping, splitting long messages, errors that never leak the token.
 - **Translator:** the request sent to the Claude API, refusal handling.
+- **Class filter:** only items for the child's class are sent and translated, a message is judged by its subject and a left-out one is never opened, decisions are cached and re-checked when the class changes, a failed check sends the item anyway, the preview changes nothing; the request sent to Claude for an announcement and for a message.
 - **MCP server:** a real MCP client over `InMemoryTransport`, covering the tool list, schemas, calls for announcements and messages, errors and argument validation.
 
 ## Project layout
@@ -210,6 +225,8 @@ src/
   config.ts           environment variables + .env
   service.ts          logic: listing, translation, sending, state
   translator.ts       PL → UK translation with the Claude API
+  relevance.ts        does an item concern the child's class? (Claude API)
+  claude-errors.ts    readable Claude API errors
   store.ts            data/state.json
   sources/librus.ts   Librus Synergia login, announcements, inbox, messages
   sources/librus-parser.ts  parsers for the announcements, inbox and message pages
